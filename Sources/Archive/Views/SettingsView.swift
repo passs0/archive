@@ -1,3 +1,4 @@
+import ArchiveCore
 import SwiftUI
 
 public struct SettingsView: View {

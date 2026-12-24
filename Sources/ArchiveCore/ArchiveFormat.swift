@@ -196,6 +196,20 @@ public struct ArchiveInspection: Sendable {
     public let entryCount: Int
     public let totalUncompressedSize: Int64
     public let entries: [ArchiveEntry]
+
+    public init(
+        formatName: String,
+        isEncrypted: Bool,
+        entryCount: Int,
+        totalUncompressedSize: Int64,
+        entries: [ArchiveEntry]
+    ) {
+        self.formatName = formatName
+        self.isEncrypted = isEncrypted
+        self.entryCount = entryCount
+        self.totalUncompressedSize = totalUncompressedSize
+        self.entries = entries
+    }
 }
 
 public enum ArchiveFileDetector {

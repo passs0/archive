@@ -10,8 +10,13 @@ let package = Package(
         .executable(name: "Archive", targets: ["Archive"])
     ],
     targets: [
+        .target(
+            name: "ArchiveCore",
+            path: "Sources/ArchiveCore"
+        ),
         .executableTarget(
             name: "Archive",
+            dependencies: ["ArchiveCore"],
             path: "Sources/Archive",
             swiftSettings: [
                 .unsafeFlags(["-Osize"])
@@ -19,6 +24,11 @@ let package = Package(
             linkerSettings: [
                 .unsafeFlags(["-Xlinker", "-dead_strip"])
             ]
+        ),
+        .testTarget(
+            name: "ArchiveCoreTests",
+            dependencies: ["ArchiveCore"],
+            path: "Tests/ArchiveCoreTests"
         )
     ]
 )

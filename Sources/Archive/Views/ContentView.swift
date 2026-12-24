@@ -1,3 +1,4 @@
+import ArchiveCore
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers

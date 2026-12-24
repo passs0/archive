@@ -1,3 +1,4 @@
+import ArchiveCore
 import AppKit
 import Foundation
 import Observation

@@ -1,3 +1,4 @@
+import ArchiveCore
 import Foundation
 
 public struct ToolInventory: Sendable {
