@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/passs0/Archive/releases/latest"><img src="https://img.shields.io/github/v/release/passs0/Archive?label=Latest%20Release&color=007AFF" alt="Latest Release" /></a>
+  <a href="https://github.com/passs0/archive/releases/latest"><img src="https://img.shields.io/github/v/release/passs0/archive?label=Latest%20Release&color=007AFF" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B%20%7C%20Apple%20Silicon-black?logo=apple" alt="macOS 14.0+" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License" /></a>
 </p>
@@ -45,14 +45,14 @@
 
 ## Install
 
-Download **`Archive-v1.1.0.dmg`** from [Releases](https://github.com/passs0/Archive/releases/latest) and drag `Archive.app` to `/Applications`.
+Download **`Archive-v1.1.0.dmg`** from [Releases](https://github.com/passs0/archive/releases/latest) and drag `Archive.app` to `/Applications`.
 
 Open **Settings** and choose **Make Archive the default app for archives** to have Finder use it.
 
 Or build from source (macOS 14+, Swift 6+):
 
 ```zsh
-git clone https://github.com/passs0/Archive.git && cd Archive
+git clone https://github.com/passs0/archive.git && cd archive
 ./scripts/build-app.sh
 ```
 

@@ -16,7 +16,7 @@ public enum EngineInstallerError: LocalizedError, Sendable {
 
 public enum EngineInstaller {
     public static let releaseAssetURL = URL(
-        string: "https://github.com/passs0/Archive/releases/download/v1.0.0/unar-lsar-arm64.zip"
+        string: "https://github.com/passs0/archive/releases/download/v1.0.0/unar-lsar-arm64.zip"
     )!
 
     public static func installDirectory() throws -> URL {
