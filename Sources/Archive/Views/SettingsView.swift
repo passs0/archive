@@ -30,8 +30,13 @@ public struct SettingsView: View {
                 .tabItem {
                     Label("Tools", systemImage: "terminal")
                 }
+
+            passwordsTab
+                .tabItem {
+                    Label("Passwords", systemImage: "key")
+                }
         }
-        .frame(width: 460, height: 320)
+        .frame(width: 480, height: 340)
     }
 
     private var generalTab: some View {
@@ -130,6 +135,59 @@ public struct SettingsView: View {
                 }
             }
         }
+        .formStyle(.grouped)
+    }
+
+    private var passwordsTab: some View {
+        Form {
+            Section {
+                Toggle("Auto-unlock using saved Keychain passwords", isOn: $viewModel.autoFillKeychainPasswords)
+                Toggle("Remember new passwords in Keychain", isOn: $viewModel.rememberPasswordInKeychain)
+            }
+
+            Section {
+                if viewModel.savedKeychainPasswords.isEmpty {
+                    Text("No saved archive passwords in Keychain.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(viewModel.savedKeychainPasswords) { entry in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.archiveName)
+                                    .fontWeight(.medium)
+                                    .lineLimit(1)
+                                Text(entry.account)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                viewModel.deleteSavedPassword(entry)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Remove password from Keychain")
+                        }
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Saved Archive Passwords")
+                    Spacer()
+                    if !viewModel.savedKeychainPasswords.isEmpty {
+                        Button("Clear All", role: .destructive) {
+                            viewModel.clearSavedPasswords()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+        .onAppear { viewModel.refreshSavedPasswords() }
         .formStyle(.grouped)
     }
 

@@ -105,17 +105,20 @@ public enum ConflictPolicy: String, CaseIterable, Identifiable, Sendable, Codabl
 public enum SplitVolumePreset: String, CaseIterable, Identifiable, Sendable, Codable {
     case none = "Single File"
     case mb10 = "10 MB"
+    case mb50 = "50 MB"
     case mb100 = "100 MB"
     case mb500 = "500 MB"
     case gb1 = "1 GB"
     case gb2 = "2 GB"
+    case custom = "Custom…"
 
     public var id: String { rawValue }
 
     public var megabytes: Int? {
         switch self {
-        case .none: return nil
+        case .none, .custom: return nil
         case .mb10: return 10
+        case .mb50: return 50
         case .mb100: return 100
         case .mb500: return 500
         case .gb1: return 1024
@@ -212,6 +215,28 @@ public struct ArchiveInspection: Sendable {
     }
 }
 
+public struct ArchiveVerificationResult: Sendable, Equatable {
+    public let isValid: Bool
+    public let formatName: String
+    public let checkedEntries: Int
+    public let details: String
+    public let missingVolumes: [String]
+
+    public init(
+        isValid: Bool,
+        formatName: String,
+        checkedEntries: Int = 0,
+        details: String,
+        missingVolumes: [String] = []
+    ) {
+        self.isValid = isValid
+        self.formatName = formatName
+        self.checkedEntries = checkedEntries
+        self.details = details
+        self.missingVolumes = missingVolumes
+    }
+}
+
 public enum ArchiveFileDetector {
     public static let supportedExtensions: Set<String> = [
         "zip", "z01", "7z", "001", "rar", "r00", "tar", "gz", "tgz", "bz2", "tbz2", "tbz",
@@ -277,17 +302,114 @@ public enum ArchiveFileDetector {
         return filtered.isEmpty ? urls : filtered
     }
 
+    private static let splitPartRarRegex = try? NSRegularExpression(pattern: #"\.part\d+\.rar$"#, options: .caseInsensitive)
+    private static let numericSplitRegex = try? NSRegularExpression(pattern: #"\.(\d{3,})$"#)
+
     public static func strippedArchiveName(for url: URL) -> String {
-        let filename = url.lastPathComponent
-        let lower = filename.lowercased()
+        var filename = url.lastPathComponent
+        var lower = filename.lowercased()
+
+        // Strip .part1.rar / .part01.rar
+        if let regex = splitPartRarRegex,
+           let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           let range = Range(match.range, in: filename) {
+            return String(filename[..<range.lowerBound])
+        }
+
+        // Strip trailing .001 / .002 ... then continue stripping inner archive extension (.7z, .zip, .tar.gz, etc.)
+        if let regex = numericSplitRegex,
+           let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           let range = Range(match.range, in: filename) {
+            filename = String(filename[..<range.lowerBound])
+            lower = filename.lowercased()
+        }
+
         let compoundSuffixes = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lzma"]
         for suffix in compoundSuffixes where lower.hasSuffix(suffix) {
             return String(filename.dropLast(suffix.count))
         }
-        let ext = url.pathExtension
+        let ext = (filename as NSString).pathExtension
         if !ext.isEmpty {
             return String(filename.dropLast(ext.count + 1))
         }
         return filename
+    }
+
+    /// Checks sequential multi-volume parts in the same directory and returns any missing part filenames.
+    public static func missingSplitVolumes(for url: URL) -> [String] {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        let name = url.lastPathComponent
+        let lower = name.lowercased()
+
+        // Pattern 1: .001, .002 ...
+        if let regex = numericSplitRegex,
+           let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           let numRange = Range(match.range(at: 1), in: lower),
+           let fullRange = Range(match.range, in: name) {
+            let prefix = String(name[..<fullRange.lowerBound])
+            let width = lower[numRange].count
+            let siblings = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            let pattern = "^\(NSRegularExpression.escapedPattern(for: prefix.lowercased()))\\.(\\d{\(width),})$"
+            guard let sibRegex = try? NSRegularExpression(pattern: pattern) else { return [] }
+            let indices = siblings.compactMap { sib -> Int? in
+                let sibLower = sib.lowercased()
+                guard let m = sibRegex.firstMatch(in: sibLower, range: NSRange(sibLower.startIndex..., in: sibLower)),
+                      let r = Range(m.range(at: 1), in: sibLower) else { return nil }
+                return Int(sibLower[r])
+            }
+            guard let maxIdx = indices.max(), maxIdx >= 1 else { return [] }
+            let present = Set(indices)
+            return (1...maxIdx).compactMap { idx in
+                present.contains(idx) ? nil : "\(prefix).\(String(format: "%0\(width)d", idx))"
+            }
+        }
+
+        // Pattern 2: .part1.rar / .part01.rar ...
+        if let regex = try? NSRegularExpression(pattern: #"\.part(\d+)\.rar$"#, options: .caseInsensitive),
+           let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+           let numRange = Range(match.range(at: 1), in: lower),
+           let fullRange = Range(match.range, in: name) {
+            let prefix = String(name[..<fullRange.lowerBound])
+            let width = lower[numRange].count
+            let siblings = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            let pattern = "^\(NSRegularExpression.escapedPattern(for: prefix.lowercased()))\\.part(\\d+)\\.rar$"
+            guard let sibRegex = try? NSRegularExpression(pattern: pattern) else { return [] }
+            let indices = siblings.compactMap { sib -> Int? in
+                let sibLower = sib.lowercased()
+                guard let m = sibRegex.firstMatch(in: sibLower, range: NSRange(sibLower.startIndex..., in: sibLower)),
+                      let r = Range(m.range(at: 1), in: sibLower) else { return nil }
+                return Int(sibLower[r])
+            }
+            guard let maxIdx = indices.max(), maxIdx >= 1 else { return [] }
+            let present = Set(indices)
+            return (1...maxIdx).compactMap { idx in
+                present.contains(idx) ? nil : "\(prefix).part\(String(format: "%0\(width)d", idx)).rar"
+            }
+        }
+
+        // Pattern 3: .zip with .z01, .z02 ...
+        if lower.hasSuffix(".zip") {
+            let stem = url.deletingPathExtension().lastPathComponent
+            let z01 = dir.appendingPathComponent("\(stem).z01")
+            if fm.fileExists(atPath: z01.path) {
+                let siblings = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+                let pattern = "^\(NSRegularExpression.escapedPattern(for: stem.lowercased()))\\.z(\\d{2,})$"
+                guard let sibRegex = try? NSRegularExpression(pattern: pattern) else { return [] }
+                let indices = siblings.compactMap { sib -> Int? in
+                    let sibLower = sib.lowercased()
+                    guard let m = sibRegex.firstMatch(in: sibLower, range: NSRange(sibLower.startIndex..., in: sibLower)),
+                          let r = Range(m.range(at: 1), in: sibLower) else { return nil }
+                    return Int(sibLower[r])
+                }
+                guard let maxIdx = indices.max(), maxIdx >= 1 else { return [] }
+                let present = Set(indices)
+                return (1...maxIdx).compactMap { idx in
+                    present.contains(idx) ? nil : "\(stem).z\(String(format: "%02d", idx))"
+                }
+            }
+        }
+
+        return []
     }
 }

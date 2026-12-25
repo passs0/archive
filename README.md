@@ -25,7 +25,8 @@
 - **Double-click to extract:** Open a ZIP, 7Z, RAR, TAR, ISO, CAB and more in Finder and it unpacks next to itself, just like Archive Utility. One item extracts directly, several go into a folder named after the archive, and name clashes become `name 2`.
 - **Quiet by design:** A small progress bar, a password prompt only when needed, and the app quits when it is done.
 - **Compress with clean defaults:** ZIP, TAR.GZ, TAR.ZST, TAR.XZ, TAR.BZ2, 7Z, RAR, CPGZ and DMG, with passwords, split volumes and optional `.DS_Store` exclusion.
-- **Inspect and repair:** Browse an archive, extract only what you check, or salvage a damaged one.
+- **Inspect, verify, and repair:** Press Spacebar in Finder for a Quick Look preview of ZIP, 7Z, RAR, and TAR.ZST contents without extracting, verify archive integrity and split volumes, browse entries selectively, or salvage a damaged archive.
+- **Keychain password memory:** Remember encrypted archive passwords in macOS Keychain for automatic unlock and verification.
 - **Finder integration:** Right-click Services, Dock drop, and one button in Settings to make Archive the default app for archives.
 
 ## How it compares
@@ -45,7 +46,7 @@
 
 ## Install
 
-Download **`archive-v1.1.0.dmg`** from [Releases](https://github.com/passs0/archive/releases/latest) and drag `Archive.app` to `/Applications`.
+Download **`archive-v1.2.0.dmg`** from [Releases](https://github.com/passs0/archive/releases/latest) and drag `Archive.app` to `/Applications`.
 
 Open **Settings** and choose **Make Archive the default app for archives** to have Finder use it.
 

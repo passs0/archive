@@ -17,10 +17,23 @@ public enum IncomingAction: Sendable {
     case selectiveExtract
 }
 
+public enum PasswordPromptPurpose: Sendable {
+    case extract
+    case verify
+    case inspect
+}
+
 public struct PasswordPromptRequest: Identifiable, Sendable {
     public let id = UUID()
     public let archiveURL: URL
     public let isRetry: Bool
+    public let purpose: PasswordPromptPurpose
+
+    public init(archiveURL: URL, isRetry: Bool, purpose: PasswordPromptPurpose = .extract) {
+        self.archiveURL = archiveURL
+        self.isRetry = isRetry
+        self.purpose = purpose
+    }
 }
 
 @Observable
@@ -41,10 +54,20 @@ public final class ArchiveViewModel {
     public var usePassword = false
     public var password = ""
     public var splitVolumePreset: SplitVolumePreset = .none
+    public var customSplitMB: Int = 25
     public var includeRecoveryRecord = true
     public var excludeMacMetadata: Bool {
         didSet { UserDefaults.standard.set(excludeMacMetadata, forKey: "excludeMacMetadata") }
     }
+
+    // Keychain password memory
+    public var rememberPasswordInKeychain: Bool {
+        didSet { UserDefaults.standard.set(rememberPasswordInKeychain, forKey: "rememberPasswordInKeychain") }
+    }
+    public var autoFillKeychainPasswords: Bool {
+        didSet { UserDefaults.standard.set(autoFillKeychainPasswords, forKey: "autoFillKeychainPasswords") }
+    }
+    public var savedKeychainPasswords: [SavedArchivePassword] = []
 
     // Decompression options
     public var conflictPolicy: ConflictPolicy {
@@ -70,6 +93,7 @@ public final class ArchiveViewModel {
     public var statusMessage: String?
     public var errorMessage: String?
     public var lastOutputURL: URL?
+    public var verificationResult: ArchiveVerificationResult?
     public var passwordPromptRequest: PasswordPromptRequest?
 
     public private(set) var tools: ToolInventory
@@ -106,6 +130,31 @@ public final class ArchiveViewModel {
 
         self.createSubfolderWhenMultiple = defaults.object(forKey: "createSubfolderWhenMultiple") as? Bool ?? true
         self.revealInFinder = defaults.object(forKey: "revealInFinder") as? Bool ?? true
+        self.rememberPasswordInKeychain = defaults.object(forKey: "rememberPasswordInKeychain") as? Bool ?? true
+        self.autoFillKeychainPasswords = defaults.object(forKey: "autoFillKeychainPasswords") as? Bool ?? true
+        self.savedKeychainPasswords = KeychainPasswordStore.listSavedEntries()
+    }
+
+    public var effectiveSplitVolumeMB: Int? {
+        guard compressFormat.supportsSplitVolumes else { return nil }
+        if splitVolumePreset == .custom {
+            return max(1, customSplitMB)
+        }
+        return splitVolumePreset.megabytes
+    }
+
+    public func refreshSavedPasswords() {
+        savedKeychainPasswords = KeychainPasswordStore.listSavedEntries()
+    }
+
+    public func deleteSavedPassword(_ entry: SavedArchivePassword) {
+        KeychainPasswordStore.deletePassword(forAccount: entry.account)
+        refreshSavedPasswords()
+    }
+
+    public func clearSavedPasswords() {
+        KeychainPasswordStore.clearAll()
+        refreshSavedPasswords()
     }
 
     /// Finder "open" events: archives extract immediately (like Archive Utility); anything else is staged for compression.
@@ -130,6 +179,7 @@ public final class ArchiveViewModel {
         errorMessage = nil
         statusMessage = nil
         lastOutputURL = nil
+        verificationResult = nil
         progress = nil
         shouldShowContentsSheet = false
         isQuickExtractMode = (action == .quickExtract)
@@ -191,6 +241,7 @@ public final class ArchiveViewModel {
         errorMessage = nil
         statusMessage = nil
         lastOutputURL = nil
+        verificationResult = nil
         password = ""
         usePassword = false
         isQuickExtractMode = false
@@ -245,9 +296,12 @@ public final class ArchiveViewModel {
         openContentsOnFinish: Bool = false
     ) {
         isInspecting = true
+        let resolvedPassword = password
+            ?? (self.password.isEmpty ? nil : self.password)
+            ?? (autoFillKeychainPasswords ? KeychainPasswordStore.password(for: url) : nil)
         Task {
             do {
-                let info = try await engine.inspect(archiveURL: url, password: password)
+                let info = try await engine.inspect(archiveURL: url, password: resolvedPassword)
                 self.inspection = info
                 if openContentsOnFinish && !info.entries.isEmpty {
                     self.shouldShowContentsSheet = true
@@ -261,7 +315,7 @@ public final class ArchiveViewModel {
                     entries: []
                 )
                 if openContentsOnFinish {
-                    self.errorMessage = "This archive is encrypted. Enter the password first, then open Contents."
+                    self.passwordPromptRequest = PasswordPromptRequest(archiveURL: url, isRetry: false, purpose: .inspect)
                 }
             } catch {
                 self.inspection = nil
@@ -270,6 +324,70 @@ public final class ArchiveViewModel {
                 }
             }
             self.isInspecting = false
+        }
+    }
+
+    public var canVerifySelectedArchive: Bool {
+        mode == .decompress
+            && selectedItems.count == 1
+            && ArchiveFileDetector.isArchive(selectedItems[0])
+            && !isProcessing
+    }
+
+    public func verifySelectedArchive(
+        passwordOverride: String? = nil,
+        saveToKeychain: Bool? = nil
+    ) {
+        guard canVerifySelectedArchive else { return }
+        let sourceURL = selectedItems[0]
+
+        let explicitPassword = passwordOverride ?? (password.isEmpty ? nil : password)
+        let keychainPassword = (explicitPassword == nil && autoFillKeychainPasswords)
+            ? KeychainPasswordStore.password(for: sourceURL)
+            : nil
+        let activePassword = explicitPassword ?? keychainPassword
+
+        isProcessing = true
+        progress = nil
+        errorMessage = nil
+        verificationResult = nil
+        statusMessage = "Verifying \(sourceURL.lastPathComponent)…"
+
+        currentTask = Task {
+            do {
+                let result = try await engine.verifyIntegrity(archiveURL: sourceURL, password: activePassword)
+                if result.isValid,
+                   let usedPassword = passwordOverride,
+                   !usedPassword.isEmpty,
+                   (saveToKeychain ?? rememberPasswordInKeychain) {
+                    KeychainPasswordStore.savePassword(usedPassword, for: sourceURL)
+                    self.refreshSavedPasswords()
+                }
+                self.isProcessing = false
+                self.verificationResult = result
+                if result.isValid {
+                    self.statusMessage = result.details
+                } else {
+                    self.statusMessage = nil
+                    self.errorMessage = result.details
+                }
+            } catch ArchiveError.passwordRequired {
+                self.isProcessing = false
+                self.statusMessage = nil
+                self.passwordPromptRequest = PasswordPromptRequest(archiveURL: sourceURL, isRetry: false, purpose: .verify)
+            } catch ArchiveError.wrongPassword {
+                self.isProcessing = false
+                self.statusMessage = nil
+                let usedManual = (explicitPassword != nil)
+                self.passwordPromptRequest = PasswordPromptRequest(archiveURL: sourceURL, isRetry: usedManual, purpose: .verify)
+            } catch is CancellationError, ArchiveError.cancelled {
+                self.isProcessing = false
+                self.statusMessage = "Verification cancelled."
+            } catch {
+                self.isProcessing = false
+                self.errorMessage = error.localizedDescription
+                self.statusMessage = nil
+            }
         }
     }
 
@@ -361,7 +479,7 @@ public final class ArchiveViewModel {
             format: format,
             level: compressionLevel,
             password: nil,
-            splitVolumeMB: format.supportsSplitVolumes ? splitVolumePreset.megabytes : nil,
+            splitVolumeMB: effectiveSplitVolumeMB,
             recoveryRecordPercent: (format.supportsRecoveryRecord && includeRecoveryRecord) ? 5 : nil,
             excludeMacMetadata: excludeMacMetadata,
             deleteSourceAfterCompression: false
@@ -371,15 +489,16 @@ public final class ArchiveViewModel {
         progress = nil
         statusMessage = "Compressing \(valid.count == 1 ? valid[0].lastPathComponent : "\(valid.count) items")…"
 
-        currentTask = Task {
+        currentTask = Task { [weak self] in
+            guard let self else { return }
             do {
                 let resultURL = try await engine.compress(
                     inputs: valid,
                     outputURL: outputURL,
                     options: options
                 ) { fraction in
-                    Task { @MainActor [weak self] in
-                        self?.progress = fraction
+                    Task { @MainActor [self] in
+                        self.progress = fraction
                     }
                 }
                 self.isProcessing = false
@@ -456,11 +575,13 @@ public final class ArchiveViewModel {
         }
 
         let items = selectedItems
+        let activePassword = (usePassword && !password.isEmpty) ? password : nil
+        let shouldSavePassword = rememberPasswordInKeychain
         let options = CompressOptions(
             format: compressFormat,
             level: compressionLevel,
-            password: usePassword ? password : nil,
-            splitVolumeMB: compressFormat.supportsSplitVolumes ? splitVolumePreset.megabytes : nil,
+            password: activePassword,
+            splitVolumeMB: effectiveSplitVolumeMB,
             recoveryRecordPercent: (compressFormat.supportsRecoveryRecord && includeRecoveryRecord) ? 5 : nil,
             excludeMacMetadata: excludeMacMetadata,
             deleteSourceAfterCompression: false
@@ -469,19 +590,25 @@ public final class ArchiveViewModel {
         isProcessing = true
         progress = nil
         errorMessage = nil
+        verificationResult = nil
         statusMessage = "Compressing \(items.count == 1 ? items[0].lastPathComponent : "\(items.count) items")…"
         lastOutputURL = nil
 
-        currentTask = Task {
+        currentTask = Task { [weak self] in
+            guard let self else { return }
             do {
                 let resultURL = try await engine.compress(
                     inputs: items,
                     outputURL: outputURL,
                     options: options
                 ) { fraction in
-                    Task { @MainActor [weak self] in
-                        self?.progress = fraction
+                    Task { @MainActor [self] in
+                        self.progress = fraction
                     }
+                }
+                if let activePassword, shouldSavePassword {
+                    KeychainPasswordStore.savePassword(activePassword, for: resultURL)
+                    self.refreshSavedPasswords()
                 }
                 self.isProcessing = false
                 self.progress = nil
@@ -505,13 +632,14 @@ public final class ArchiveViewModel {
 
     public func performDecompression(
         passwordOverride: String? = nil,
-        selectedEntryPaths: [String]? = nil
+        selectedEntryPaths: [String]? = nil,
+        saveToKeychain: Bool? = nil
     ) {
         let archives = selectedItems.filter { ArchiveFileDetector.isArchive($0) }
         let targets = archives.isEmpty ? selectedItems : archives
         guard !targets.isEmpty, !isProcessing else { return }
 
-        let activePassword = passwordOverride ?? (password.isEmpty ? nil : password)
+        let explicitPassword = passwordOverride ?? (password.isEmpty ? nil : password)
         let options = DecompressOptions(
             conflictPolicy: conflictPolicy,
             createSubfolderWhenMultiple: createSubfolderWhenMultiple,
@@ -525,6 +653,7 @@ public final class ArchiveViewModel {
         isProcessing = true
         progress = nil
         errorMessage = nil
+        verificationResult = nil
         lastOutputURL = nil
         if let selectedEntryPaths, !selectedEntryPaths.isEmpty {
             statusMessage = "Extracting \(selectedEntryPaths.count) selected item(s)…"
@@ -532,9 +661,15 @@ public final class ArchiveViewModel {
             statusMessage = "Extracting \(targets.count == 1 ? targets[0].lastPathComponent : "\(targets.count) archives")…"
         }
 
-        currentTask = Task {
+        currentTask = Task { [weak self] in
+            guard let self else { return }
             var lastDest: URL?
             for (index, archive) in targets.enumerated() {
+                let keychainPassword = (explicitPassword == nil && self.autoFillKeychainPasswords)
+                    ? KeychainPasswordStore.password(for: archive)
+                    : nil
+                let activePassword = explicitPassword ?? keychainPassword
+
                 do {
                     let dest = try await engine.decompress(
                         archiveURL: archive,
@@ -543,9 +678,15 @@ public final class ArchiveViewModel {
                         options: options,
                         expectedEntryCount: entryCount
                     ) { fraction in
-                        Task { @MainActor [weak self] in
-                            self?.progress = fraction
+                        Task { @MainActor [self] in
+                            self.progress = fraction
                         }
+                    }
+                    if let usedPassword = passwordOverride,
+                       !usedPassword.isEmpty,
+                       (saveToKeychain ?? self.rememberPasswordInKeychain) {
+                        KeychainPasswordStore.savePassword(usedPassword, for: archive)
+                        self.refreshSavedPasswords()
                     }
                     lastDest = dest
                 } catch ArchiveError.passwordRequired {
@@ -553,14 +694,15 @@ public final class ArchiveViewModel {
                     self.progress = nil
                     self.statusMessage = nil
                     self.selectedItems = Array(targets[index...])
-                    self.passwordPromptRequest = PasswordPromptRequest(archiveURL: archive, isRetry: false)
+                    self.passwordPromptRequest = PasswordPromptRequest(archiveURL: archive, isRetry: false, purpose: .extract)
                     return
                 } catch ArchiveError.wrongPassword {
                     self.isProcessing = false
                     self.progress = nil
                     self.statusMessage = nil
                     self.selectedItems = Array(targets[index...])
-                    self.passwordPromptRequest = PasswordPromptRequest(archiveURL: archive, isRetry: true)
+                    let usedManual = (explicitPassword != nil)
+                    self.passwordPromptRequest = PasswordPromptRequest(archiveURL: archive, isRetry: usedManual, purpose: .extract)
                     return
                 } catch is CancellationError, ArchiveError.cancelled {
                     self.isProcessing = false

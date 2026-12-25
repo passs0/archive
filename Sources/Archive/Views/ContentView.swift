@@ -26,11 +26,25 @@ public struct ContentView: View {
                 mainWorkspaceView
             }
         }
-        .background(.windowBackground)
         .sheet(item: $viewModel.passwordPromptRequest) { request in
-            PasswordPromptSheet(request: request) { enteredPassword in
+            PasswordPromptSheet(
+                request: request,
+                defaultRememberInKeychain: viewModel.rememberPasswordInKeychain
+            ) { enteredPassword, remember in
                 viewModel.passwordPromptRequest = nil
-                viewModel.performDecompression(passwordOverride: enteredPassword)
+                viewModel.rememberPasswordInKeychain = remember
+                switch request.purpose {
+                case .extract:
+                    viewModel.performDecompression(passwordOverride: enteredPassword, saveToKeychain: remember)
+                case .verify:
+                    viewModel.verifySelectedArchive(passwordOverride: enteredPassword, saveToKeychain: remember)
+                case .inspect:
+                    if remember {
+                        KeychainPasswordStore.savePassword(enteredPassword, for: request.archiveURL)
+                        viewModel.refreshSavedPasswords()
+                    }
+                    viewModel.inspectArchive(request.archiveURL, password: enteredPassword, openContentsOnFinish: true)
+                }
             } onCancel: {
                 viewModel.passwordPromptRequest = nil
                 if viewModel.isQuickExtractMode {
@@ -214,16 +228,19 @@ public struct ContentView: View {
     private var emptyDropState: some View {
         VStack(spacing: 12) {
             Image(systemName: viewModel.mode == .compress ? "zipper.page" : "shippingbox.and.arrow.backward")
-                .font(.system(size: 38, weight: .light))
+                .font(.system(size: 36, weight: .light))
                 .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+                .frame(width: 48, height: 48)
 
             VStack(spacing: 4) {
                 Text(viewModel.mode == .compress ? "Drop Files or Folders to Compress" : "Drop Archives to Extract")
                     .font(.headline)
+                    .lineLimit(1)
                 Text("Supports ZIP, 7Z, RAR, TAR, GZ, XZ, ZST, ISO, DMG, EXE, and more")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                    .lineLimit(1)
             }
 
             Button("Choose Files…") {
@@ -232,9 +249,10 @@ public struct ContentView: View {
             .controlSize(.regular)
             .padding(.top, 4)
         }
-        .padding(.vertical, 28)
+        .padding(.vertical, 24)
         .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 170)
+        .frame(maxWidth: .infinity)
+        .frame(height: 180)
     }
 
     private var selectedItemsCard: some View {
@@ -339,11 +357,14 @@ public struct ContentView: View {
 
     private var optionsCard: some View {
         GroupBox {
-            if viewModel.mode == .compress {
-                compressOptionsView
-            } else {
-                decompressOptionsView
+            Group {
+                if viewModel.mode == .compress {
+                    compressOptionsView
+                } else {
+                    decompressOptionsView
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
 
@@ -392,6 +413,16 @@ public struct ContentView: View {
                         }
                     }
                     .labelsHidden()
+
+                    if viewModel.splitVolumePreset == .custom {
+                        TextField("MB", value: $viewModel.customSplitMB, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 70)
+                            .multilineTextAlignment(.trailing)
+                        Text("MB")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
@@ -426,6 +457,10 @@ public struct ContentView: View {
                             .buttonStyle(.borderless)
                             .help(showPassword ? "Hide password" : "Show password")
                         }
+
+                        Toggle("Save password in Keychain", isOn: $viewModel.rememberPasswordInKeychain)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -514,7 +549,7 @@ public struct ContentView: View {
                                 ProgressView()
                                     .controlSize(.small)
                             }
-                        } else if viewModel.lastOutputURL != nil {
+                        } else if viewModel.lastOutputURL != nil || viewModel.verificationResult?.isValid == true {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
                         }
@@ -542,6 +577,12 @@ public struct ContentView: View {
             }
 
             HStack {
+                if viewModel.canVerifySelectedArchive && !viewModel.isProcessing {
+                    Button("Verify Integrity") {
+                        viewModel.verifySelectedArchive()
+                    }
+                    .help("Verify archive checksums and split volumes without extracting")
+                }
                 if viewModel.canRepairSelectedArchive && !viewModel.isProcessing {
                     Button("Repair Archive…") {
                         viewModel.repairSelectedArchive()
@@ -635,10 +676,33 @@ public struct ContentView: View {
 
 private struct PasswordPromptSheet: View {
     let request: PasswordPromptRequest
-    let onSubmit: (String) -> Void
+    let defaultRememberInKeychain: Bool
+    let onSubmit: (String, Bool) -> Void
     let onCancel: () -> Void
 
     @State private var enteredPassword = ""
+    @State private var rememberInKeychain: Bool
+
+    init(
+        request: PasswordPromptRequest,
+        defaultRememberInKeychain: Bool,
+        onSubmit: @escaping (String, Bool) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.request = request
+        self.defaultRememberInKeychain = defaultRememberInKeychain
+        self.onSubmit = onSubmit
+        self.onCancel = onCancel
+        self._rememberInKeychain = State(initialValue: defaultRememberInKeychain)
+    }
+
+    private var actionTitle: String {
+        switch request.purpose {
+        case .extract: return "Extract"
+        case .verify: return "Verify"
+        case .inspect: return "Unlock"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -665,13 +729,16 @@ private struct PasswordPromptSheet: View {
             SecureField("Enter archive password", text: $enteredPassword)
                 .textFieldStyle(.roundedBorder)
 
+            Toggle("Remember password in Keychain", isOn: $rememberInKeychain)
+                .font(.caption)
+
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) {
                     onCancel()
                 }
-                Button("Extract") {
-                    onSubmit(enteredPassword)
+                Button(actionTitle) {
+                    onSubmit(enteredPassword, rememberInKeychain)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(enteredPassword.isEmpty)

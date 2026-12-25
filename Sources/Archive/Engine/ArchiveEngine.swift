@@ -751,7 +751,27 @@ public actor ArchiveEngine {
             )
         }
 
-        return outputURL
+        return resolveCreatedOutputURL(expected: outputURL)
+    }
+
+    private func resolveCreatedOutputURL(expected: URL) -> URL {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: expected.path) {
+            return expected
+        }
+        let dot001 = URL(fileURLWithPath: expected.path + ".001")
+        if fm.fileExists(atPath: dot001.path) {
+            return dot001
+        }
+        let dir = expected.deletingLastPathComponent()
+        let stem = expected.deletingPathExtension().lastPathComponent
+        for candidateName in ["\(stem).part1.rar", "\(stem).part01.rar", "\(stem).part001.rar"] {
+            let candidate = dir.appendingPathComponent(candidateName)
+            if fm.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return expected
     }
 
     private func compressZip(
@@ -1046,6 +1066,219 @@ public actor ArchiveEngine {
         if res.exitCode != 0 {
             throw ArchiveError.commandFailed(tool: "hdiutil", code: res.exitCode, details: res.stderrString)
         }
+    }
+
+    // MARK: - Integrity Verification
+
+    public func verifyIntegrity(
+        archiveURL: URL,
+        password: String? = nil
+    ) async throws -> ArchiveVerificationResult {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: archiveURL.path) else {
+            throw ArchiveError.invalidInput("Archive not found: \(archiveURL.lastPathComponent)")
+        }
+
+        let missing = ArchiveFileDetector.missingSplitVolumes(for: archiveURL)
+        if !missing.isEmpty {
+            return ArchiveVerificationResult(
+                isValid: false,
+                formatName: archiveURL.pathExtension.uppercased(),
+                checkedEntries: 0,
+                details: "Missing split volume(s): \(missing.joined(separator: ", "))",
+                missingVolumes: missing
+            )
+        }
+
+        let lower = archiveURL.lastPathComponent.lowercased()
+        let activePassword = (password?.isEmpty == false) ? password : nil
+
+        // 1. DMG
+        if lower.hasSuffix(".dmg"), let hdiutil = tools.hdiutil {
+            let res = try await runProcess(executable: hdiutil, arguments: ["verify", archiveURL.path])
+            if res.exitCode == 0 {
+                return ArchiveVerificationResult(isValid: true, formatName: "DMG", details: "Disk image checksum verified.")
+            }
+            let detail = res.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ArchiveVerificationResult(isValid: false, formatName: "DMG", details: detail.isEmpty ? "Disk image verification failed." : detail)
+        }
+
+        // 2. TAR.ZST / TZST / ZST
+        if lower.hasSuffix(".tar.zst") || lower.hasSuffix(".tzst") || lower.hasSuffix(".zst") {
+            if let zstd = tools.zstd {
+                let zstdRes = try await runProcess(executable: zstd, arguments: ["-t", archiveURL.path])
+                if zstdRes.exitCode != 0 {
+                    let detail = zstdRes.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return ArchiveVerificationResult(isValid: false, formatName: "Zstandard", details: detail.isEmpty ? "Zstandard frame checksum failed." : detail)
+                }
+            }
+            if (lower.hasSuffix(".tar.zst") || lower.hasSuffix(".tzst")), let tar = tools.tar {
+                var env = ProcessInfo.processInfo.environment
+                env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+                let tarRes = try await runProcess(
+                    executable: tar,
+                    arguments: ["--zstd", "-tf", archiveURL.path],
+                    environment: env
+                )
+                if tarRes.exitCode == 0 {
+                    let count = tarRes.stdoutString.split(whereSeparator: \.isNewline).count
+                    return ArchiveVerificationResult(isValid: true, formatName: "TAR.ZST", checkedEntries: count, details: "Zstandard stream and TAR headers verified (\(count) entries).")
+                }
+                let detail = tarRes.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+                return ArchiveVerificationResult(isValid: false, formatName: "TAR.ZST", details: detail.isEmpty ? "TAR stream verification failed." : detail)
+            }
+            if tools.zstd != nil {
+                return ArchiveVerificationResult(isValid: true, formatName: "ZST", checkedEntries: 1, details: "Zstandard frame checksum verified.")
+            }
+        }
+
+        // 3. 7zz / 7z (handles 7z, zip, rar, split .001, cab, iso, tar, etc.)
+        if let sevenZip = tools.sevenZip {
+            var args = ["t", "-y"]
+            if let activePassword {
+                args.append("-p\(activePassword)")
+            } else {
+                args.append("-p")
+            }
+            args.append(archiveURL.path)
+            let res = try await runProcess(executable: sevenZip, arguments: args)
+            let combined = res.stdoutString + "\n" + res.stderrString
+            let lowerCombined = combined.lowercased()
+            if res.exitCode == 0 {
+                let count = Self.parseSevenZipEntryCount(res.stdoutString)
+                return ArchiveVerificationResult(
+                    isValid: true,
+                    formatName: archiveURL.pathExtension.uppercased(),
+                    checkedEntries: count,
+                    details: count > 0 ? "All \(count) entries verified (Everything is Ok)." : "Archive integrity verified."
+                )
+            }
+            if isPasswordError(lowerCombined) {
+                throw activePassword != nil ? ArchiveError.wrongPassword : ArchiveError.passwordRequired
+            }
+            let detail = res.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ArchiveVerificationResult(
+                isValid: false,
+                formatName: archiveURL.pathExtension.uppercased(),
+                details: detail.isEmpty ? "Integrity check failed (exit \(res.exitCode))." : detail
+            )
+        }
+
+        // 4. Built-in unzip -t for ZIP
+        if lower.hasSuffix(".zip"), let unzip = tools.unzip {
+            var args = ["-t"]
+            if let activePassword {
+                args.append(contentsOf: ["-P", activePassword])
+            }
+            args.append(archiveURL.path)
+            let res = try await runProcess(executable: unzip, arguments: args)
+            let combined = (res.stdoutString + "\n" + res.stderrString).lowercased()
+            if res.exitCode == 0 {
+                let count = res.stdoutString.components(separatedBy: "testing:").count - 1
+                return ArchiveVerificationResult(
+                    isValid: true,
+                    formatName: "ZIP",
+                    checkedEntries: max(0, count),
+                    details: count > 0 ? "All \(count) ZIP entries passed CRC check." : "ZIP integrity verified."
+                )
+            }
+            if isPasswordError(combined) {
+                throw activePassword != nil ? ArchiveError.wrongPassword : ArchiveError.passwordRequired
+            }
+            let detail = res.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ArchiveVerificationResult(
+                isValid: false,
+                formatName: "ZIP",
+                details: detail.isEmpty ? "ZIP CRC check failed." : detail
+            )
+        }
+
+        // 5. RAR tool
+        if lower.hasSuffix(".rar"), let rar = tools.rar {
+            var args = ["t"]
+            if let activePassword {
+                args.append("-p\(activePassword)")
+            } else {
+                args.append("-p-")
+            }
+            args.append(archiveURL.path)
+            let res = try await runProcess(executable: rar, arguments: args)
+            let combined = (res.stdoutString + "\n" + res.stderrString).lowercased()
+            if res.exitCode == 0 {
+                return ArchiveVerificationResult(isValid: true, formatName: "RAR", details: "RAR archive and recovery data verified.")
+            }
+            if isPasswordError(combined) {
+                throw activePassword != nil ? ArchiveError.wrongPassword : ArchiveError.passwordRequired
+            }
+            let detail = res.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ArchiveVerificationResult(isValid: false, formatName: "RAR", details: detail.isEmpty ? "RAR verification failed." : detail)
+        }
+
+        // 6. Standard TAR / GZ / BZ2 / XZ
+        if (lower.hasSuffix(".tar") || lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tgz")
+            || lower.hasSuffix(".tar.bz2") || lower.hasSuffix(".tbz2") || lower.hasSuffix(".tbz")
+            || lower.hasSuffix(".tar.xz") || lower.hasSuffix(".txz")),
+           let tar = tools.tar {
+            let res = try await runProcess(executable: tar, arguments: ["-tf", archiveURL.path])
+            if res.exitCode == 0 {
+                let count = res.stdoutString.split(whereSeparator: \.isNewline).count
+                return ArchiveVerificationResult(isValid: true, formatName: "TAR", checkedEntries: count, details: "Verified \(count) entries in TAR stream.")
+            }
+            let detail = res.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ArchiveVerificationResult(isValid: false, formatName: "TAR", details: detail.isEmpty ? "TAR stream verification failed." : detail)
+        }
+
+        // 7. Fallback: unar test into temporary staging directory (deleted immediately)
+        if let unar = tools.unar {
+            let staging = fm.temporaryDirectory.appendingPathComponent("com.archive.macos.verify-\(UUID().uuidString)")
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: staging) }
+
+            let info = try? await inspect(archiveURL: archiveURL, password: activePassword)
+            do {
+                try await decompressWithUnar(
+                    unar: unar,
+                    archiveURL: archiveURL,
+                    targetDir: staging,
+                    password: activePassword,
+                    options: DecompressOptions(conflictPolicy: .overwrite, createSubfolderWhenMultiple: false),
+                    expectedEntryCount: info?.entryCount ?? 0,
+                    noEnclosingDirectory: true,
+                    onProgress: nil
+                )
+                let count = info?.entryCount ?? 0
+                return ArchiveVerificationResult(
+                    isValid: true,
+                    formatName: info?.formatName ?? archiveURL.pathExtension.uppercased(),
+                    checkedEntries: count,
+                    details: count > 0 ? "All \(count) entries verified cleanly." : "Archive integrity verified."
+                )
+            } catch ArchiveError.passwordRequired {
+                throw ArchiveError.passwordRequired
+            } catch ArchiveError.wrongPassword {
+                throw ArchiveError.wrongPassword
+            } catch {
+                return ArchiveVerificationResult(
+                    isValid: false,
+                    formatName: info?.formatName ?? archiveURL.pathExtension.uppercased(),
+                    details: error.localizedDescription
+                )
+            }
+        }
+
+        throw ArchiveError.toolMissing("No compatible verification tool found for \(archiveURL.lastPathComponent).")
+    }
+
+    private static let sevenZipFilesRegex = try? NSRegularExpression(pattern: #"Files:\s*(\d+)"#)
+    private static func parseSevenZipEntryCount(_ output: String) -> Int {
+        guard let regex = sevenZipFilesRegex else { return 0 }
+        let range = NSRange(output.startIndex..., in: output)
+        guard let match = regex.firstMatch(in: output, range: range),
+              let numRange = Range(match.range(at: 1), in: output),
+              let count = Int(output[numRange]) else {
+            return 0
+        }
+        return count
     }
 
     // MARK: - Repair

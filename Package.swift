@@ -14,6 +14,14 @@ let package = Package(
             name: "ArchiveCore",
             path: "Sources/ArchiveCore"
         ),
+        .target(
+            name: "ArchiveQuickLook",
+            dependencies: ["ArchiveCore"],
+            path: "Sources/ArchiveQuickLook",
+            swiftSettings: [
+                .unsafeFlags(["-Osize"])
+            ]
+        ),
         .executableTarget(
             name: "Archive",
             dependencies: ["ArchiveCore"],
