@@ -24,8 +24,8 @@
 
 - **Double-click to extract:** Open a ZIP, 7Z, RAR, TAR, ISO, CAB and more in Finder and it unpacks next to itself, just like Archive Utility. One item extracts directly, several go into a folder named after the archive, and name clashes become `name 2`.
 - **Quiet by design:** A small progress bar, a password prompt only when needed, and the app quits when it is done.
-- **Compress with clean defaults:** ZIP, TAR.GZ, TAR.ZST, TAR.XZ, TAR.BZ2, 7Z, RAR, CPGZ and DMG, with passwords, split volumes and optional `.DS_Store` exclusion.
-- **Inspect, verify, and repair:** Press Spacebar in Finder for a Quick Look preview of ZIP, 7Z, RAR, and TAR.ZST contents without extracting, verify archive integrity and split volumes, browse entries selectively, or salvage a damaged archive.
+- **Compress with clean defaults:** ZIP, TAR, TAR.GZ, TAR.ZST, TAR.XZ, TAR.BZ2, 7Z, RAR, CPGZ, and DMG, with passwords, split volumes, RAR recovery records, and optional `.DS_Store` exclusion.
+- **Inspect, verify, and repair:** Press Spacebar in Finder for a Quick Look preview of ZIP, 7Z, RAR, ZST, and TAR.ZST contents without extracting, verify archive integrity and split volumes, browse entries selectively, or salvage a damaged archive.
 - **Keychain password memory:** Remember encrypted archive passwords in macOS Keychain for automatic unlock and verification.
 - **Finder integration:** Right-click Services, Dock drop, and one button in Settings to make Archive the default app for archives.
 
@@ -41,7 +41,7 @@
 
 **Where Archive falls short:**
 - Encrypted RAR and split volumes need the optional `unar` (`brew install unar`, or **Download Engine** in the app).
-- Creating 7Z or RAR needs `sevenzip` or `rar`; Keka bundles its own tools.
+- Creating 7Z, RAR, TAR.XZ, or TAR.ZST needs external tools (`sevenzip`, `rar`, `xz`, `zstd`); Keka bundles its own.
 - Ad-hoc signed, not notarized with a Developer ID yet.
 
 ## Install
