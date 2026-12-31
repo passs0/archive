@@ -103,4 +103,30 @@ final class ArchiveFormatTests: XCTestCase {
         XCTAssertTrue(KeychainPasswordStore.deletePassword(forAccount: archiveURL.standardizedFileURL.path, service: testService))
         XCTAssertNil(KeychainPasswordStore.password(for: archiveURL, service: testService))
     }
+
+    func testReadOnlyDirectoriesMadeWritableForMoveAndCleanup() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("ArchiveFileSystemTests-\(UUID().uuidString)")
+        let staging = root.appendingPathComponent("staging")
+        let outer = staging.appendingPathComponent("RUNE")
+        let inner = outer.appendingPathComponent("Steam")
+        let file = inner.appendingPathComponent("emu.ini")
+        let dest = root.appendingPathComponent("RUNE")
+
+        defer { ArchiveFileSystem.removeItemEnsuringWritable(at: root) }
+
+        try fm.createDirectory(at: inner, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: file)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: inner.path)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: outer.path)
+
+        ArchiveFileSystem.ensureDirectoriesWritable(under: staging)
+        try fm.moveItem(at: outer, to: dest)
+        XCTAssertTrue(fm.fileExists(atPath: dest.appendingPathComponent("Steam/emu.ini").path))
+
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dest.appendingPathComponent("Steam").path)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dest.path)
+        ArchiveFileSystem.removeItemEnsuringWritable(at: dest)
+        XCTAssertFalse(fm.fileExists(atPath: dest.path))
+    }
 }

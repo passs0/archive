@@ -46,7 +46,7 @@
 
 ## Install
 
-Download **`archive-v1.2.0.dmg`** from [Releases](https://github.com/passs0/archive/releases/latest) and drag `Archive.app` to `/Applications`.
+Download **`archive-v1.2.1.dmg`** from [Releases](https://github.com/passs0/archive/releases/latest) and drag `Archive.app` to `/Applications`.
 
 Open **Settings** and choose **Make Archive the default app for archives** to have Finder use it.
 

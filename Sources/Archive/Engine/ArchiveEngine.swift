@@ -210,12 +210,13 @@ public actor ArchiveEngine {
 
         let staging = targetDir.appendingPathComponent(".Archive-\(UUID().uuidString)")
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: staging) }
+        defer { ArchiveFileSystem.removeItemEnsuringWritable(at: staging) }
 
         _ = try await extract(
             archiveURL: archiveURL, targetDir: staging, staged: true, password: password,
             options: options, expectedEntryCount: expectedEntryCount, onProgress: onProgress
         )
+        ArchiveFileSystem.ensureDirectoriesWritable(under: staging)
         return try place(
             stagedItemsIn: staging,
             into: targetDir,
@@ -331,7 +332,7 @@ public actor ArchiveEngine {
         )
         if result.exitCode == 0 { return true }
         for item in (try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil, options: [])) ?? [] {
-            try? fm.removeItem(at: item)
+            ArchiveFileSystem.removeItemEnsuringWritable(at: item)
         }
         return false
     }
@@ -1232,7 +1233,7 @@ public actor ArchiveEngine {
         if let unar = tools.unar {
             let staging = fm.temporaryDirectory.appendingPathComponent("com.archive.macos.verify-\(UUID().uuidString)")
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-            defer { try? fm.removeItem(at: staging) }
+            defer { ArchiveFileSystem.removeItemEnsuringWritable(at: staging) }
 
             let info = try? await inspect(archiveURL: archiveURL, password: activePassword)
             do {
@@ -1314,7 +1315,7 @@ public actor ArchiveEngine {
         // salvage all intact entries into a staging folder and repackage cleanly.
         let salvageDir = fm.temporaryDirectory.appendingPathComponent("com.archive.macos.repair-\(UUID().uuidString)")
         try fm.createDirectory(at: salvageDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: salvageDir) }
+        defer { ArchiveFileSystem.removeItemEnsuringWritable(at: salvageDir) }
 
         if let unar = tools.unar {
             var args = ["-o", salvageDir.path, "-f"]
